@@ -41,21 +41,31 @@ export function parseEnhancedLrc(text: string) {
       tags.push({ index: tagIndex, end: tagIndex + match[0].length, time: tagSeconds(match[1]!, match[2]!, match[3]!) });
     }
 
-    const lead = tags.length ? remainder!.slice(0, tags[0]!.index) : remainder!;
+    let lead = tags.length ? remainder!.slice(0, tags[0]!.index) : remainder!;
     const words: SubtitleWord[] = [];
     let bareEnd: number | null = null;
 
     for (let index = 0; index < tags.length; index += 1) {
       const chunkEnd = index + 1 < tags.length ? tags[index + 1]!.index : remainder!.length;
       const chunk = remainder!.slice(tags[index]!.end, chunkEnd);
-      if (chunk) {
-        // Only tags followed by text start a word; the text between a tag and
-        // the next tag belongs to that word, separators included.
-        words.push({ text: chunk, start: tags[index]!.time, end: 0 });
-      } else if (index === tags.length - 1) {
-        // A bare final tag marks the end of the line's last word.
-        bareEnd = tags[index]!.time;
+      if (!chunk || !chunk.trim()) {
+        // Empty or whitespace-only chunks after a tag are separators, not
+        // words. Keep the line text intact by folding them into the
+        // surrounding word or lead, and treat a bare final tag (with or
+        // without trailing whitespace) as the explicit end of the line.
+        if (chunk && words.length) {
+          words[words.length - 1]!.text += chunk;
+        } else if (chunk) {
+          lead = lead + chunk;
+        }
+        if (index === tags.length - 1) {
+          bareEnd = tags[index]!.time;
+        }
+        continue;
       }
+      // Tags followed by text start a word; the text between a tag and the
+      // next tag belongs to that word, separators included.
+      words.push({ text: chunk, start: tags[index]!.time, end: 0 });
     }
 
     if (!lead && !words.length) {
@@ -75,11 +85,16 @@ export function parseEnhancedLrc(text: string) {
     return [] satisfies SubtitleCue[];
   }
 
-  // LRC cues without a bare end tag last until the next line starts.
+  // Order cues by timestamp before deriving end times: out-of-order lines
+  // must not produce a cue whose end precedes its start.
+  parsed.sort((a, b) => a.start - b.start);
+
+  // An explicit closing tag is authoritative even for the final cue; lines
+  // without one last until the next line starts (or 5s for the final line).
   return parsed.map((cue, index) => {
     const next = parsed[index + 1];
     const fallbackEnd = next ? next.start : cue.start + 5;
-    const end = cue.end > cue.start ? Math.min(cue.end, fallbackEnd) : fallbackEnd;
+    const end = cue.end > cue.start ? cue.end : fallbackEnd;
     return {
       ...cue,
       end,

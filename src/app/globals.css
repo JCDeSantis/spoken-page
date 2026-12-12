@@ -2332,7 +2332,7 @@ img {
 
 /* Karaoke-style word highlighting for enhanced LRC (.elrc) subtitles. */
 .subtitle-active .subtitle-word-highlight {
-  background: #3a3a3a;
+  background: var(--fullscreen-subtitle-highlight, #3a3a3a);
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }

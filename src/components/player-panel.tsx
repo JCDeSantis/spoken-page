@@ -1382,6 +1382,40 @@ export function PlayerPanel({
     }
   });
 
+  // Candidate probe for word level highlighting: verifies the file actually
+  // has word timings before switching to it. The current selection, cues, and
+  // persisted preference stay untouched when the candidate fails to load,
+  // parse, or lacks word timings.
+  const loadWordTimedSubtitle = useEventCallback(async (file: LibraryFile) => {
+    const activeItem = itemRef.current;
+
+    if (!activeItem) {
+      return;
+    }
+
+    setSubtitleStatus("Checking subtitle file for word timings...");
+
+    try {
+      const response = await fetch(`/api/items/${activeItem.id}/files/${encodeURIComponent(String(file.ino))}`);
+      const body = await response.text();
+
+      if (!response.ok) {
+        return;
+      }
+
+      const parsedCues = parseSubtitleFile(body, getLibraryFileLabel(file));
+
+      if (!parsedCues.some(cue => cue.words?.length)) {
+        setSubtitleStatus(`${getLibraryFileLabel(file)} has no word timings; word level highlighting needs an .elrc file.`);
+        return;
+      }
+
+      await loadServerSubtitle(file);
+    } catch {
+      setSubtitleStatus("Keeping the current subtitle file.");
+    }
+  });
+
   useEffect(() => {
     const previousItem = previousItemRef.current;
 
@@ -2135,11 +2169,12 @@ export function PlayerPanel({
         <label className="player-option-row player-option-toggle"><span>Word level highlighting</span><input type="checkbox" checked={wordLevelHighlighting} onChange={event => {
           setWordLevelHighlighting(event.target.checked);
           // When enabling, prefer a word-timed (.elrc) subtitle file over the
-          // currently loaded line-timed one.
-          if (event.target.checked && !activeSubtitle?.words?.length) {
+          // currently loaded line-timed one. Judge the loaded track's cues, not
+          // the active cue: between cues the active cue is absent.
+          if (event.target.checked && !subtitleCues.some(cue => cue.words?.length)) {
             const wordTimedFile = serverSubtitleFiles.find(file => normalizeExt(file.metadata?.ext) === "elrc") ??
               serverSubtitleFiles.find(file => normalizeExt(file.metadata?.ext) === "lrc");
-            if (wordTimedFile) void loadServerSubtitle(wordTimedFile);
+            if (wordTimedFile) void loadWordTimedSubtitle(wordTimedFile);
           }
         }} /></label>
         <button className="player-text-action" type="button" disabled={busyAction === "starting"} onClick={() => void startPlayback(true)}>Restart playback</button>
@@ -2247,7 +2282,7 @@ export function PlayerPanel({
   return (
     <section
       ref={panelRef}
-      style={isFullscreen ? ({ "--fullscreen-player-bg": appearance.fullscreenBackground === "black" ? "#000" : appearance.fullscreenBackground === "custom" ? appearance.fullscreenCustomColor : "var(--fullscreen-bg)", "--fullscreen-subtitle-ink": appearance.fullscreenBackground === "custom" && useDarkSubtitleText(appearance.fullscreenCustomColor) ? "#1b1016" : "#f4eeee", "--fullscreen-subtitle-muted": appearance.fullscreenBackground === "custom" && useDarkSubtitleText(appearance.fullscreenCustomColor) ? "#4a303b" : "#baaab0" }) as CSSProperties : undefined}
+      style={isFullscreen ? ({ "--fullscreen-player-bg": appearance.fullscreenBackground === "black" ? "#000" : appearance.fullscreenBackground === "custom" ? appearance.fullscreenCustomColor : "var(--fullscreen-bg)", "--fullscreen-subtitle-ink": appearance.fullscreenBackground === "custom" && useDarkSubtitleText(appearance.fullscreenCustomColor) ? "#1b1016" : "#f4eeee", "--fullscreen-subtitle-muted": appearance.fullscreenBackground === "custom" && useDarkSubtitleText(appearance.fullscreenCustomColor) ? "#4a303b" : "#baaab0", "--fullscreen-subtitle-highlight": appearance.fullscreenBackground === "custom" && useDarkSubtitleText(appearance.fullscreenCustomColor) ? "#b9b1b6" : "#3a3a3a" }) as CSSProperties : undefined}
       className={`player-panel ${isDock ? "player-panel-dock" : "player-panel-full"} ${
         focusMode ? "player-panel-focus" : ""
       } ${isBrowserFullscreen ? "player-panel-fullscreen" : ""} ${
