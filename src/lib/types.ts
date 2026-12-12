@@ -137,9 +137,18 @@ export type LibraryItemsResponse = {
   limit: number;
 };
 
+export type SubtitleWord = {
+  /** Text from this word's tag up to the next tag, including any separators before it. */
+  text: string;
+  start: number;
+  end: number;
+};
+
 export type SubtitleCue = {
   id: string;
   start: number;
   end: number;
   text: string;
+  /** Word-level timings for enhanced LRC (elrc) cues; absent for SRT/VTT/plain LRC. */
+  words?: SubtitleWord[];
 };

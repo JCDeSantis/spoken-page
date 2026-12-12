@@ -13,7 +13,7 @@ import { playbackFinished } from "@/lib/listening-status";
 import { progressSaveFailure, progressRetryDelay } from "@/lib/progress-save-feedback";
 import { publishProgress } from "@/lib/progress-client";
 import { PlayerIcon } from "@/components/player-icon";
-import { parseSubtitle } from "@/lib/srt";
+import { parseSubtitleFile } from "@/lib/elrc";
 import { chapterMarkers, normalizePlayerAppearance, previousSubtitle, SeekUndoHistory, SUBTITLE_FONTS, useDarkSubtitleText, type PlayerAppearance } from "@/lib/player-display";
 import { formatSleepTimer, useSleepTimer, type SleepTimerSelection } from "@/components/use-sleep-timer";
 
@@ -84,6 +84,7 @@ type PlayerPreferences = PlayerAppearance & {
   subtitlePosition: SubtitlePosition;
   subtitleContrast: SubtitleContrast;
   fullscreenAutoHideMs: FullscreenAutoHide;
+  wordLevelHighlighting: boolean;
 };
 
 type BookSubtitlePreference = { offset: number; serverFileId: string };
@@ -142,6 +143,7 @@ const DEFAULT_PLAYER_PREFERENCES: PlayerPreferences = {
   subtitlePosition: "center",
   subtitleContrast: "solid",
   fullscreenAutoHideMs: FULLSCREEN_CONTROLS_IDLE_MS,
+  wordLevelHighlighting: false,
 };
 
 function normalizeExt(value: string | undefined) {
@@ -165,7 +167,8 @@ function listSubtitleFiles(item: LibraryItemExpanded | null) {
   return item.libraryFiles.filter((file) => {
     const extension = normalizeExt(file.metadata?.ext);
     const filename = getLibraryFileLabel(file).toLowerCase();
-    return extension === "srt" || extension === "vtt" || filename.endsWith(".srt") || filename.endsWith(".vtt");
+    return extension === "srt" || extension === "vtt" || extension === "lrc" || extension === "elrc" ||
+      filename.endsWith(".srt") || filename.endsWith(".vtt") || filename.endsWith(".lrc") || filename.endsWith(".elrc");
   });
 }
 
@@ -320,6 +323,7 @@ function parseStoredPreferences(rawValue: string | null): PlayerPreferences {
           ? parsed.subtitleContrast
           : DEFAULT_PLAYER_PREFERENCES.subtitleContrast,
       fullscreenAutoHideMs: normalizeFullscreenAutoHide(Number(parsed.fullscreenAutoHideMs)),
+      wordLevelHighlighting: parsed.wordLevelHighlighting === true,
     };
   } catch {
     return DEFAULT_PLAYER_PREFERENCES;
@@ -447,6 +451,7 @@ export function PlayerPanel({
   const [fullscreenAutoHideMs, setFullscreenAutoHideMs] = useState<FullscreenAutoHide>(
     DEFAULT_PLAYER_PREFERENCES.fullscreenAutoHideMs,
   );
+  const [wordLevelHighlighting, setWordLevelHighlighting] = useState(DEFAULT_PLAYER_PREFERENCES.wordLevelHighlighting);
   const [hasLoadedPreferences, setHasLoadedPreferences] = useState(false);
   const [subtitlePreferencesRevision, setSubtitlePreferencesRevision] = useState(0);
   const [hasLoadedSubtitlePreferences, setHasLoadedSubtitlePreferences] = useState(false);
@@ -476,6 +481,22 @@ export function PlayerPanel({
     () => activeSubtitle?.text.trim() ?? "",
     [activeSubtitle?.text],
   );
+  const activeWordIndex = useMemo(() => {
+    const words = activeSubtitle?.words;
+    if (!words?.length) {
+      return -1;
+    }
+    const time = currentTime + subtitleOffset;
+    let index = -1;
+    for (let wordIndex = 0; wordIndex < words.length; wordIndex += 1) {
+      if (time >= words[wordIndex]!.start) {
+        index = wordIndex;
+      } else {
+        break;
+      }
+    }
+    return index;
+  }, [activeSubtitle, currentTime, subtitleOffset]);
   const previousSubtitleCue = useMemo(() => previousSubtitle(subtitleCues, currentTime + subtitleOffset, activeSubtitle), [subtitleCues, currentTime, subtitleOffset, activeSubtitle]);
   const timelineMarkers = useMemo(() => chapterMarkers(chapters, totalDuration), [chapters, totalDuration]);
   const activeChapterIndex = useMemo(
@@ -608,6 +629,7 @@ export function PlayerPanel({
     setSubtitlePosition(storedPreferences.subtitlePosition);
     setSubtitleContrast(storedPreferences.subtitleContrast);
     setFullscreenAutoHideMs(storedPreferences.fullscreenAutoHideMs);
+    setWordLevelHighlighting(storedPreferences.wordLevelHighlighting);
     const loadServerPreferences = async () => {
       try {
         const response = await fetch("/api/preferences/player", { cache: "no-store" });
@@ -623,6 +645,7 @@ export function PlayerPanel({
             setSubtitlePosition(serverPreferences.subtitlePosition);
             setSubtitleContrast(serverPreferences.subtitleContrast);
             setFullscreenAutoHideMs(serverPreferences.fullscreenAutoHideMs);
+            setWordLevelHighlighting(serverPreferences.wordLevelHighlighting);
           }
         }
       } finally {
@@ -670,6 +693,7 @@ export function PlayerPanel({
       subtitlePosition,
       subtitleContrast,
       fullscreenAutoHideMs,
+      wordLevelHighlighting,
     } satisfies PlayerPreferences;
     window.localStorage.setItem(
       scopedPlayerStorageKey(PLAYER_PREFERENCES_STORAGE_KEY, preferenceScope),
@@ -699,6 +723,7 @@ export function PlayerPanel({
     subtitlePosition,
     subtitleScale,
     volume,
+    wordLevelHighlighting,
   ]);
 
   useEffect(() => {
@@ -1341,10 +1366,10 @@ export function PlayerPanel({
         throw new Error(body || "Unable to load the selected subtitle file.");
       }
 
-      const parsedCues = parseSubtitle(body);
+      const parsedCues = parseSubtitleFile(body, getLibraryFileLabel(file));
 
       if (!parsedCues.length) {
-        throw new Error("That subtitle file did not contain any readable SRT or WebVTT cues.");
+        throw new Error("That subtitle file did not contain any readable SRT, WebVTT, or LRC cues.");
       }
 
       setSubtitleCues(parsedCues);
@@ -1623,10 +1648,10 @@ export function PlayerPanel({
 
     try {
       const body = await file.text();
-      const parsedCues = parseSubtitle(body);
+      const parsedCues = parseSubtitleFile(body, file.name);
 
       if (!parsedCues.length) {
-        throw new Error("That subtitle file did not contain any readable SRT or WebVTT cues.");
+        throw new Error("That subtitle file did not contain any readable SRT, WebVTT, or LRC cues.");
       }
 
       setSubtitleCues(parsedCues);
@@ -1980,7 +2005,7 @@ export function PlayerPanel({
         if (event.target.value === "upload") { subtitleUploadRef.current?.click(); return; }
         const file = serverSubtitleFiles.find(entry => String(entry.ino) === event.target.value);
         if (file) void loadServerSubtitle(file);
-      }}><option value="">{selectedServerSubtitleId ? "Choose subtitles" : subtitleSourceLabel}</option>{serverSubtitleFiles.map(file => <option key={String(file.ino)} value={String(file.ino)}>{getLibraryFileLabel(file)}</option>)}<option value="upload">Upload .srt or .vtt…</option></select></label>
+      }}><option value="">{selectedServerSubtitleId ? "Choose subtitles" : subtitleSourceLabel}</option>{serverSubtitleFiles.map(file => <option key={String(file.ino)} value={String(file.ino)}>{getLibraryFileLabel(file)}</option>)}<option value="upload">Upload .srt, .vtt, or .elrc…</option></select></label>
     </>;
   }
 
@@ -2015,7 +2040,7 @@ export function PlayerPanel({
         ? "Your subtitle file is ready. Start playback and the active line will appear here."
         : serverSubtitleFiles.length
           ? "We found subtitle files in Audiobookshelf, but none are loaded yet. Open subtitle options to choose one."
-          : "No subtitle file is loaded yet. Open subtitle options to pick an Audiobookshelf subtitle or upload your own .srt or .vtt file.";
+          : "No subtitle file is loaded yet. Open subtitle options to pick an Audiobookshelf subtitle or upload your own .srt, .vtt, or .elrc file.";
 
     return (
       <article className="subtitle-prompt-card">
@@ -2049,12 +2074,26 @@ export function PlayerPanel({
     );
   }
 
+  function renderHighlightedSubtitle() {
+    const words = activeSubtitle?.words;
+    if (!words?.length) {
+      return activeSubtitleText || "\u00A0";
+    }
+    const chunkLength = words.reduce((total, word) => total + word.text.length, 0);
+    const lead = activeSubtitle!.text.slice(0, Math.max(0, activeSubtitle!.text.length - chunkLength));
+    const segments = [
+      ...(lead ? [{ key: "lead", text: lead, highlighted: activeWordIndex >= 0 }] : []),
+      ...words.map((word, index) => ({ key: index, text: word.text, highlighted: activeWordIndex >= index })),
+    ];
+    return segments.map(segment => <span key={segment.key} className={segment.highlighted ? "subtitle-word-highlight" : undefined}>{segment.text}</span>);
+  }
+
   function renderSubtitleStage() {
     return <section className="subtitle-stage" style={subtitleStageStyle} onClick={handleSubtitleClick} onDoubleClick={handleSubtitleDoubleClick}>
       <article ref={subtitleCardRef} className={`subtitle-card subtitle-card-contrast-${subtitleContrast} ${hasLoadedSubtitles ? "" : "subtitle-card-empty"}`}>
         {hasLoadedSubtitles && !shouldShowLoadedSubtitlePrompt ? <div ref={subtitleLinesRef} className="subtitle-lines">
           {appearance.showPreviousSubtitle ? <p className="subtitle-previous" aria-hidden="true">{previousSubtitleCue?.text || "\u00A0"}</p> : null}
-          <p aria-live="polite" aria-atomic="true" className="subtitle-active">{activeSubtitleText || "\u00A0"}</p>
+          <p aria-live="polite" aria-atomic="true" className="subtitle-active">{wordLevelHighlighting && activeSubtitle?.words?.length ? renderHighlightedSubtitle() : activeSubtitleText || "\u00A0"}</p>
         </div> : renderSubtitlePrompt()}
       </article>
     </section>;
@@ -2093,6 +2132,16 @@ export function PlayerPanel({
         <label className="player-option-row"><span>Line height</span><select aria-label="Line height" value={subtitleLineHeight} onChange={event => handleSubtitleLineHeightChange(event.target.value as SubtitleLineHeight)}><option value="tight">Tight</option><option value="standard">Standard</option><option value="relaxed">Relaxed</option></select></label>
         <label className="player-option-row"><span>Contrast</span><select aria-label="Contrast" value={subtitleContrast} onChange={event => handleSubtitleContrastChange(event.target.value as SubtitleContrast)}><option value="solid">Solid</option><option value="soft">Soft</option><option value="glow">Glow</option></select></label>
         <label className="player-option-row"><span>Auto-hide delay</span><select aria-label="Auto-hide delay" value={fullscreenAutoHideMs} onChange={event => handleFullscreenAutoHideChange(Number(event.target.value) as FullscreenAutoHide)}><option value={1500}>1.5s</option><option value={2500}>2.5s</option><option value={4000}>4s</option><option value={6000}>6s</option></select></label>
+        <label className="player-option-row player-option-toggle"><span>Word level highlighting</span><input type="checkbox" checked={wordLevelHighlighting} onChange={event => {
+          setWordLevelHighlighting(event.target.checked);
+          // When enabling, prefer a word-timed (.elrc) subtitle file over the
+          // currently loaded line-timed one.
+          if (event.target.checked && !activeSubtitle?.words?.length) {
+            const wordTimedFile = serverSubtitleFiles.find(file => normalizeExt(file.metadata?.ext) === "elrc") ??
+              serverSubtitleFiles.find(file => normalizeExt(file.metadata?.ext) === "lrc");
+            if (wordTimedFile) void loadServerSubtitle(wordTimedFile);
+          }
+        }} /></label>
         <button className="player-text-action" type="button" disabled={busyAction === "starting"} onClick={() => void startPlayback(true)}>Restart playback</button>
       </details>
       {isShortcutHelpOpen ? <section className="shortcut-help-panel" aria-label="Keyboard shortcuts"><p><kbd>Space</kbd>/<kbd>K</kbd> play or pause · <kbd>J</kbd>/<kbd>L</kbd> skip 10s</p><p><kbd>←</kbd>/<kbd>→</kbd> back 15s/forward 30s · <kbd>Shift</kbd> + arrows change chapter</p><p><kbd>M</kbd> mute · <kbd>F</kbd> full screen · <kbd>?</kbd> help</p><p>Click subtitles to play or pause · Double-click to enter or leave fullscreen</p></section> : null}
@@ -2227,7 +2276,7 @@ export function PlayerPanel({
         preload="metadata"
         ref={audioRef}
       />
-      <input hidden accept=".srt,.vtt,text/vtt" onChange={handleManualSubtitleUpload} ref={subtitleUploadRef} type="file" />
+      <input hidden accept=".srt,.vtt,.lrc,.elrc,text/vtt" onChange={handleManualSubtitleUpload} ref={subtitleUploadRef} type="file" />
 
       {!isFullscreen && focusMode ? (
         <header className="focus-mode-header">

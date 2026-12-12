@@ -2330,6 +2330,13 @@ img {
   text-shadow: 0 3px 16px rgba(0, 0, 0, 0.36);
 }
 
+/* Karaoke-style word highlighting for enhanced LRC (.elrc) subtitles. */
+.subtitle-active .subtitle-word-highlight {
+  background: #3a3a3a;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
 .subtitle-card-contrast-glow .subtitle-active {
   text-shadow:
     0 0 14px rgba(255, 255, 255, 0.16),
